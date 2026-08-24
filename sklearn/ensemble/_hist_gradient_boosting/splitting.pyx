@@ -318,7 +318,7 @@ cdef class Splitter:
             # split_info.left_cat_bitset directly, so we need a tmp var
             BITSET_INNER_DTYPE_C [:] cat_bitset_tmp = split_info.left_cat_bitset
             BITSET_DTYPE_C left_cat_bitset
-            int n_threads = self.n_threads
+            int n_threads = min(self.n_threads, n_samples)
 
             int [:] sizes = np.full(n_threads, n_samples // n_threads,
                                     dtype=np.int32)
@@ -518,7 +518,7 @@ cdef class Splitter:
             # split_info_idx is index of split_infos of size n_allowed_features.
             # features_idx is the index of the feature column in X.
             for split_info_idx in prange(n_allowed_features, schedule='static',
-                                         num_threads=n_threads):
+                                         num_threads=min(n_threads, n_allowed_features)):
                 if has_interaction_cst:
                     feature_idx = allowed_features[split_info_idx]
                 else:

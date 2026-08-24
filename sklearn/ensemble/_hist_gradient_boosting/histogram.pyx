@@ -158,17 +158,18 @@ cdef class HistogramBuilder:
             if sample_indices.shape[0] != gradients.shape[0]:
                 if hessians_are_constant:
                     for i in prange(n_samples, schedule='static',
-                                    num_threads=n_threads):
+                                    num_threads=min(n_threads, n_samples)):
                         ordered_gradients[i] = gradients[sample_indices[i]]
                 else:
                     for i in prange(n_samples, schedule='static',
-                                    num_threads=n_threads):
+                                    num_threads=min(n_threads, n_samples)):
                         ordered_gradients[i] = gradients[sample_indices[i]]
                         ordered_hessians[i] = hessians[sample_indices[i]]
 
             # Compute histogram of each feature
             for f_idx in prange(
-                n_allowed_features, schedule='static', num_threads=n_threads
+                n_allowed_features, schedule='static',
+                num_threads=min(n_threads, n_allowed_features)
             ):
                 if has_interaction_cst:
                     feature_idx = allowed_features[f_idx]
@@ -268,7 +269,7 @@ cdef class HistogramBuilder:
 
         # Compute histogram of each feature
         for f_idx in prange(n_allowed_features, schedule='static', nogil=True,
-                            num_threads=n_threads):
+                            num_threads=min(n_threads, n_allowed_features)):
             if has_interaction_cst:
                 feature_idx = allowed_features[f_idx]
             else:
