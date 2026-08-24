@@ -3,7 +3,25 @@
 
 """Callbacks used to test the callback machinery."""
 
-from sklearn.callback._transport import open_listener, send
+import threading
+
+from sklearn.callback._transport import can_reuse_listener, open_listener, send
+
+
+def _make_message_consumer(lock, record):
+    """Return a closure appending messages to `record` under `lock`.
+
+    Must be a closure over `lock` and `record`, not a bound method of the callback:
+    the consumer is kept alive in the transport module's process-local registry, and a
+    bound method of the callback would keep the callback alive forever through that
+    registry, breaking its listener-closes-on-gc behavior.
+    """
+
+    def _consumer(message):
+        with lock:
+            record.append(message)
+
+    return _consumer
 
 
 class RecordingCallback:
@@ -17,7 +35,31 @@ class RecordingCallback:
 
     def __init__(self):
         self.record = []
-        self._listener_handle = open_listener(self.record.append, owner=self)
+        self._lock = threading.Lock()
+        self._listener_handle = open_listener(
+            _make_message_consumer(self._lock, self.record), owner=self
+        )
+
+    def __getstate__(self):
+        """Pickle a lock-synchronized snapshot of `record`.
+
+        Prevents the pickler from walking `record` while a listener thread is
+        concurrently appending to it (gh-34792).
+        """
+        state = self.__dict__.copy()
+        with self._lock:
+            state["record"] = list(self.record)
+        del state["_lock"]
+        return state
+
+    def __setstate__(self, state):
+        """Restore state, opening a fresh listener if the inherited one is unusable."""
+        self.__dict__.update(state)
+        self._lock = threading.Lock()
+        if not can_reuse_listener(self._listener_handle):
+            self._listener_handle = open_listener(
+                _make_message_consumer(self._lock, self.record), owner=self
+            )
 
     def setup(self, estimator, context):
         send(

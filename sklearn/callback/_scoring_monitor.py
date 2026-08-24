@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import datetime
+import threading
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -73,6 +74,22 @@ class ScoringMonitorLog:
         )
 
 
+def _make_message_consumer(lock, log):
+    """Return a closure appending messages to `log` under `lock`.
+
+    Must be a closure over `lock` and `log`, not a bound method of the callback: the
+    consumer is kept alive in the transport module's process-local registry, and a
+    bound method of the callback would keep the callback alive forever through that
+    registry, breaking its listener-closes-on-gc behavior.
+    """
+
+    def _consumer(message):
+        with lock:
+            log.append(message)
+
+    return _consumer
+
+
 class ScoringMonitor:
     """Callback that monitors a score for each iterative step of an estimator.
 
@@ -115,12 +132,15 @@ class ScoringMonitor:
             self._scorer = check_scoring(scoring=scoring)
 
         self._log = []
+        self._lock = threading.Lock()
 
         # Handle to the main-process listener, opened eagerly so that any worker that
         # receives a pickled copy of this callback can send data to the main process.
-        # `self._log.append` is the message consumer that `send` calls will use to
-        # to grow the main process's log.
-        self._listener_handle = open_listener(self._log.append, owner=self)
+        # The message consumer appends to `self._log` under `self._lock` (see
+        # `__getstate__`).
+        self._listener_handle = open_listener(
+            _make_message_consumer(self._lock, self._log), owner=self
+        )
 
     def setup(self, estimator, context):
         pass
@@ -170,11 +190,26 @@ class ScoringMonitor:
 
         send(self._listener_handle, (run_id, run_info, task_info_path, scores))
 
+    def __getstate__(self):
+        """Pickle a lock-synchronized snapshot of `_log`.
+
+        Prevents the pickler from walking `_log` while a listener thread is
+        concurrently appending to it (gh-34792).
+        """
+        state = self.__dict__.copy()
+        with self._lock:
+            state["_log"] = list(self._log)
+        del state["_lock"]
+        return state
+
     def __setstate__(self, state):
         """Restore state, opening a fresh listener if the inherited one is unusable."""
         self.__dict__.update(state)
+        self._lock = threading.Lock()
         if not can_reuse_listener(self._listener_handle):
-            self._listener_handle = open_listener(self._log.append, owner=self)
+            self._listener_handle = open_listener(
+                _make_message_consumer(self._lock, self._log), owner=self
+            )
 
     @validate_params(
         {

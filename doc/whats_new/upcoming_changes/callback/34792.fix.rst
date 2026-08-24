@@ -1,0 +1,5 @@
+- :class:`callback.ScoringMonitor` no longer risks raising a spurious
+  :class:`~pickle.PicklingError` when an estimator carrying it is pickled (e.g. to
+  dispatch a new task to a process pool) while a listener thread is concurrently
+  delivering messages from a previous task.
+  By :user:`Your Name <your-github-handle>`.
